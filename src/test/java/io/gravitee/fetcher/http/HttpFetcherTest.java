@@ -18,6 +18,7 @@ package io.gravitee.fetcher.http;
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
@@ -76,5 +77,53 @@ class HttpFetcherTest {
             assertThat(fetcherException.getMessage()).contains("Unable to fetch");
             assertThat(is).isNull();
         }
+    }
+
+    @Test
+    void should_not_expose_remote_status_line_in_error() {
+        wiremock.stubFor(
+            get(urlEqualTo("/resource/to/fetch")).willReturn(aResponse().withStatus(500).withStatusMessage("internal-build-1.2.3"))
+        );
+
+        HttpFetcher httpFetcher = fetcher(10_000);
+
+        assertThatThrownBy(httpFetcher::fetch)
+            .isInstanceOf(FetcherException.class)
+            .hasMessage("Unable to fetch Http content")
+            // What the log gets
+            .cause()
+            .hasMessage("Status code: 500. Message: internal-build-1.2.3");
+    }
+
+    @Test
+    void should_not_expose_the_connection_error() {
+        HttpFetcherConfiguration configuration = new HttpFetcherConfiguration();
+        // Nothing listens there
+        configuration.setUrl("http://localhost:1/resource/to/fetch");
+        HttpFetcher httpFetcher = new HttpFetcher(configuration);
+        ReflectionTestUtils.setField(httpFetcher, "httpClientTimeout", 5_000);
+        httpFetcher.setVertx(Vertx.vertx());
+
+        assertThatThrownBy(httpFetcher::fetch).isInstanceOf(FetcherException.class).hasMessage("Unable to fetch Http content");
+    }
+
+    @Test
+    void should_not_tell_a_missing_file_apart() {
+        wiremock.stubFor(get(urlEqualTo("/resource/to/fetch")).willReturn(aResponse().withStatus(404)));
+
+        assertThatThrownBy(fetcher(10_000)::fetch).isExactlyInstanceOf(FetcherException.class).hasMessage("Unable to fetch Http content");
+    }
+
+    private HttpFetcher fetcher(int timeoutMs) {
+        return fetcher("/resource/to/fetch", timeoutMs);
+    }
+
+    private HttpFetcher fetcher(String path, int timeoutMs) {
+        HttpFetcherConfiguration configuration = new HttpFetcherConfiguration();
+        configuration.setUrl(wiremock.baseUrl() + path);
+        HttpFetcher httpFetcher = new HttpFetcher(configuration);
+        ReflectionTestUtils.setField(httpFetcher, "httpClientTimeout", timeoutMs);
+        httpFetcher.setVertx(Vertx.vertx());
+        return httpFetcher;
     }
 }
