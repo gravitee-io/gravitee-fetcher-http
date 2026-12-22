@@ -104,12 +104,39 @@ class HttpFetcherTest {
     }
 
     @Test
-    void should_fail_with_status_details_when_response_is_not_200() {
-        wiremock.stubFor(get(urlEqualTo("/resource/to/fetch")).willReturn(aResponse().withStatus(500)));
+    void should_not_expose_remote_status_line_in_error() {
+        wiremock.stubFor(
+            get(urlEqualTo("/resource/to/fetch")).willReturn(aResponse().withStatus(500).withStatusMessage("internal-build-1.2.3"))
+        );
 
         HttpFetcher httpFetcher = fetcher(10_000);
 
-        assertThatThrownBy(httpFetcher::fetch).isInstanceOf(FetcherException.class).hasMessageContaining("Status code: 500");
+        assertThatThrownBy(httpFetcher::fetch)
+            .isInstanceOf(FetcherException.class)
+            .hasMessage("Unable to fetch Http content")
+            // What the log gets
+            .cause()
+            .hasMessage("Status code: 500. Message: internal-build-1.2.3");
+    }
+
+    @Test
+    void should_not_expose_the_connection_error() {
+        HttpFetcherConfiguration configuration = new HttpFetcherConfiguration();
+        // Nothing listens there
+        configuration.setUrl("http://localhost:1/resource/to/fetch");
+        HttpFetcher httpFetcher = new HttpFetcher(configuration);
+        ReflectionTestUtils.setField(httpFetcher, "httpClientTimeout", 5_000);
+        httpFetcher.setVertx(vertx);
+
+        assertThatThrownBy(httpFetcher::fetch).isInstanceOf(FetcherException.class).hasMessage("Unable to fetch Http content");
+    }
+
+    // The Management API deletes a page whose refresh fails with a ResourceNotFoundException
+    @Test
+    void should_not_tell_a_missing_file_apart() {
+        wiremock.stubFor(get(urlEqualTo("/resource/to/fetch")).willReturn(aResponse().withStatus(404)));
+
+        assertThatThrownBy(fetcher(10_000)::fetch).isExactlyInstanceOf(FetcherException.class).hasMessage("Unable to fetch Http content");
     }
 
     @Test

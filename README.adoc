@@ -16,6 +16,12 @@ It's primarily used to fetch documentation.
 
 **Authentications is currently not supported**.
 
+== Configuration
+
+The plugin follows the `imports` settings of the Management API (`gravitee.yml`): with `allow-from-private: false` and no `whitelist`, it refuses a URL whose host resolves to a private address, and connects to the address it checked. This is done on every fetch, scheduled ones included. Through the system proxy, the address is checked but the proxy resolves the host itself.
+
+When a fetch fails, the error only says so: the details, such as the status returned by the remote server, are in the logs of the Management API.
+
 == Compatibility matrix
 
 |===

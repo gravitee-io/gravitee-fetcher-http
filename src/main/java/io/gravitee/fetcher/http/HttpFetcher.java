@@ -31,8 +31,12 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.*;
 import io.vertx.core.net.ProxyOptions;
 import io.vertx.core.net.ProxyType;
+import io.vertx.core.net.SocketAddress;
 import java.io.ByteArrayInputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,6 +57,9 @@ public class HttpFetcher implements Fetcher {
 
     private static final String HTTPS_SCHEME = "https";
 
+    /** The only failure message the caller gets: what the remote server answered, or why it failed, goes to the log. */
+    private static final String UNABLE_TO_FETCH = "Unable to fetch Http content";
+
     /**
      * Vert.x holds on to every client it creates until the Vert.x instance itself is closed, so a client per fetch
      * would accumulate for as long as the node runs. A fetcher is instantiated per fetch, hence a static cache keyed
@@ -64,6 +71,15 @@ public class HttpFetcher implements Fetcher {
     private static final int MAX_CONNECTIONS = 20;
 
     private final HttpFetcherConfiguration httpFetcherConfiguration;
+
+    private final HostResolver hostResolver;
+
+    /** Same settings as the Management API's own check, which ignores allow-from-private once a whitelist is set. */
+    @Value("${imports.allow-from-private:true}")
+    private boolean allowFromPrivate = true;
+
+    @Value("${imports.whitelist[0]:#{null}}")
+    private String firstWhitelistedUrl;
 
     @Value("${httpClient.timeout:10000}")
     private int httpClientTimeout;
@@ -102,7 +118,12 @@ public class HttpFetcher implements Fetcher {
     private Node node;
 
     public HttpFetcher(HttpFetcherConfiguration httpFetcherConfiguration) {
+        this(httpFetcherConfiguration, InetAddress::getAllByName);
+    }
+
+    HttpFetcher(HttpFetcherConfiguration httpFetcherConfiguration, HostResolver hostResolver) {
         this.httpFetcherConfiguration = httpFetcherConfiguration;
+        this.hostResolver = hostResolver;
     }
 
     @Override
@@ -125,7 +146,7 @@ public class HttpFetcher implements Fetcher {
         try {
             Buffer buffer = fetchContent().get();
             if (buffer == null) {
-                throw new FetcherException("Unable to fetch Http content '" + httpFetcherConfiguration.getUrl() + "': no content", null);
+                throw new FetcherException("The response has no content", null);
             }
             final Resource resource = new Resource();
             resource.setContent(new ByteArrayInputStream(buffer.getBytes()));
@@ -133,11 +154,11 @@ public class HttpFetcher implements Fetcher {
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
             log.error("Fetch of Http content '{}' has been interrupted", httpFetcherConfiguration.getUrl(), ie);
-            throw new FetcherException("Unable to fetch Http content (" + ie.getMessage() + ")", ie);
+            throw new FetcherException(UNABLE_TO_FETCH, ie);
         } catch (Exception ex) {
             Throwable cause = ex instanceof ExecutionException && ex.getCause() != null ? ex.getCause() : ex;
-            log.error(cause.getMessage(), cause);
-            throw new FetcherException("Unable to fetch Http content (" + cause.getMessage() + ")", cause);
+            log.error("Unable to fetch Http content from '{}'", httpFetcherConfiguration.getUrl(), cause);
+            throw new FetcherException(UNABLE_TO_FETCH, cause);
         }
     }
 
@@ -146,10 +167,15 @@ public class HttpFetcher implements Fetcher {
         return httpFetcherConfiguration;
     }
 
-    private CompletableFuture<Buffer> fetchContent() {
+    private CompletableFuture<Buffer> fetchContent() throws FetcherException, UnknownHostException {
         Promise<Buffer> promise = Promise.promise();
 
         URI requestUri = URI.create(httpFetcherConfiguration.getUrl());
+        if (requestUri.getHost() == null) {
+            // A name with an underscore for example, which java.net.URI does not parse: the client needs a host.
+            throw new FetcherException("The URL has no valid host", null);
+        }
+        InetAddress checkedAddress = checkedAddress(requestUri.getHost());
         boolean ssl = HTTPS_SCHEME.equalsIgnoreCase(requestUri.getScheme());
 
         Proxy proxy = null;
@@ -192,6 +218,12 @@ public class HttpFetcher implements Fetcher {
                 .putHeader("X-Gravitee-Request-Id", UUID.toString(UUID.random()))
                 .setTimeout(httpClientTimeout);
 
+            if (checkedAddress != null && proxy == null) {
+                // Connect to the address that was checked: resolving the name again could give another one. The host of
+                // the request stays the name, for the Host header and TLS. A proxy resolves the name itself.
+                reqOptions.setServer(SocketAddress.inetSocketAddress(port, checkedAddress.getHostAddress()));
+            }
+
             httpClient
                 .request(reqOptions)
                 .compose(HttpClientRequest::send)
@@ -203,15 +235,7 @@ public class HttpFetcher implements Fetcher {
                         // connection, which the shared pool needs back.
                         response.request().reset();
                         return Future.failedFuture(
-                            new FetcherException(
-                                "Unable to fetch '" +
-                                    httpFetcherConfiguration.getUrl() +
-                                    "'. Status code: " +
-                                    response.statusCode() +
-                                    ". Message: " +
-                                    response.statusMessage(),
-                                null
-                            )
+                            new FetcherException("Status code: " + response.statusCode() + ". Message: " + response.statusMessage(), null)
                         );
                     }
                 })
@@ -222,6 +246,40 @@ public class HttpFetcher implements Fetcher {
         }
 
         return promise.future().toCompletionStage().toCompletableFuture();
+    }
+
+    /**
+     * Resolves and checks the host on every fetch, scheduled ones included. Every address of the name is checked, as the
+     * Management API does.
+     *
+     * @return the address to connect to, or null when the settings do not restrict addresses: the host is then not
+     * looked up here, as a node behind a proxy may be unable to.
+     */
+    private InetAddress checkedAddress(String host) throws FetcherException, UnknownHostException {
+        if (allowFromPrivate || firstWhitelistedUrl != null) {
+            return null;
+        }
+        InetAddress[] addresses = hostResolver.resolve(host);
+        for (InetAddress address : addresses) {
+            if (isPrivate(address)) {
+                throw new FetcherException("The host resolves to a private address: " + address.getHostAddress(), null);
+            }
+        }
+        return addresses[0];
+    }
+
+    // Overridden in tests, which can only listen on a loopback address
+    boolean isPrivate(InetAddress address) {
+        byte firstByte = address.getAddress()[0];
+        return (
+            address.isAnyLocalAddress() ||
+            address.isLoopbackAddress() ||
+            address.isLinkLocalAddress() ||
+            address.isSiteLocalAddress() ||
+            address.isMulticastAddress() ||
+            // 0.0.0.0/8 (this network) and fc00::/7 (unique local addresses), which InetAddress has no method for
+            (address instanceof Inet4Address ? firstByte == 0 : (firstByte & 0xfe) == 0xfc)
+        );
     }
 
     private static HttpClient buildHttpClient(ClientKey key) {
@@ -262,5 +320,10 @@ public class HttpFetcher implements Fetcher {
 
     public void setVertx(Vertx vertx) {
         this.vertx = vertx;
+    }
+
+    @FunctionalInterface
+    interface HostResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
     }
 }
