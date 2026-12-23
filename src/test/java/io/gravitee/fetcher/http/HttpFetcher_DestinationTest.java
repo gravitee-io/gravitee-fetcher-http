@@ -91,7 +91,13 @@ class HttpFetcher_DestinationTest {
             "fc00::1",
             "fd12:3456::1",
             "fe80::1",
-            "ff02::1"
+            "ff02::1",
+            "100.64.0.1",
+            "100.127.255.255",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::100.64.0.1",
+            "2002:a00:1::1",
+            "::10.0.0.1"
         );
 
         for (String address : privateAddresses) {
@@ -109,7 +115,19 @@ class HttpFetcher_DestinationTest {
 
     @Test
     void should_accept_a_public_address() throws Exception {
-        for (String address : List.of(PUBLIC_ADDRESS, "172.32.0.1", "100.0.0.1", "2001:db8::1")) {
+        List<String> publicAddresses = List.of(
+            PUBLIC_ADDRESS,
+            "172.32.0.1",
+            "100.0.0.1",
+            "100.63.255.255",
+            "100.128.0.1",
+            "2001:db8::1",
+            "64:ff9b::203.0.113.10",
+            "2002:cb00:710a::1",
+            "::203.0.113.10"
+        );
+
+        for (String address : publicAddresses) {
             assertThat(fetcher("http://docs.test/docs", address).isPrivate(InetAddress.getByName(address))).as(address).isFalse();
         }
     }
@@ -163,7 +181,7 @@ class HttpFetcher_DestinationTest {
                 new InetAddress[] { InetAddress.getByName(answers.removeFirst()) }
             ) {
                 @Override
-                boolean isPrivate(InetAddress address) {
+                boolean isPrivate(InetAddress address) throws UnknownHostException {
                     return !address.isLoopbackAddress() && super.isPrivate(address);
                 }
             }
