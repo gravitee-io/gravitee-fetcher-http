@@ -1,3 +1,11 @@
+## [2.1.2](https://github.com/gravitee-io/gravitee-fetcher-http/compare/2.1.1...2.1.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* complete the private address ranges ([e6d5b50](https://github.com/gravitee-io/gravitee-fetcher-http/commit/e6d5b5043de66dc1e1c66ddc02b453290ef26a8c))
+* connect to the checked address and return a generic error ([7ed1cf5](https://github.com/gravitee-io/gravitee-fetcher-http/commit/7ed1cf58f66028b87fb0710acbf5dc051cbff14e))
+
 ## [2.1.1](https://github.com/gravitee-io/gravitee-fetcher-http/compare/2.1.0...2.1.1) (2024-09-11)
 
 
