@@ -145,9 +145,6 @@ public class HttpFetcher implements Fetcher {
 
         try {
             Buffer buffer = fetchContent().get();
-            if (buffer == null) {
-                throw new FetcherException("The response has no content", null);
-            }
             final Resource resource = new Resource();
             resource.setContent(new ByteArrayInputStream(buffer.getBytes()));
             return resource;
@@ -285,7 +282,6 @@ public class HttpFetcher implements Fetcher {
                     }
                 );
         } catch (Exception ex) {
-            logger.error("Unable to fetch content using HTTP", ex);
             promise.fail(ex);
 
             // Close client
