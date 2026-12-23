@@ -37,6 +37,8 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -59,6 +61,15 @@ public class HttpFetcher implements Fetcher {
 
     /** The only failure message the caller gets: what the remote server answered, or why it failed, goes to the log. */
     private static final String UNABLE_TO_FETCH = "Unable to fetch Http content";
+
+    /** 64:ff9b::/96, in hexadecimal */
+    private static final String NAT64_PREFIX = "0064ff9b0000000000000000";
+
+    /** ::/96, in hexadecimal */
+    private static final String IPV4_COMPATIBLE_PREFIX = "000000000000000000000000";
+
+    /** 2002::/16 (6to4), in hexadecimal */
+    private static final String IPV6_TO_IPV4_PREFIX = "2002";
 
     /**
      * Vert.x holds on to every client it creates until the Vert.x instance itself is closed, so a client per fetch
@@ -269,17 +280,40 @@ public class HttpFetcher implements Fetcher {
     }
 
     // Overridden in tests, which can only listen on a loopback address
-    boolean isPrivate(InetAddress address) {
-        byte firstByte = address.getAddress()[0];
-        return (
+    boolean isPrivate(InetAddress address) throws UnknownHostException {
+        if (
             address.isAnyLocalAddress() ||
             address.isLoopbackAddress() ||
             address.isLinkLocalAddress() ||
             address.isSiteLocalAddress() ||
-            address.isMulticastAddress() ||
-            // 0.0.0.0/8 (this network) and fc00::/7 (unique local addresses), which InetAddress has no method for
-            (address instanceof Inet4Address ? firstByte == 0 : (firstByte & 0xfe) == 0xfc)
-        );
+            address.isMulticastAddress()
+        ) {
+            return true;
+        }
+        // The ranges InetAddress has no method for
+        byte[] bytes = address.getAddress();
+        if (address instanceof Inet4Address) {
+            // 0.0.0.0/8 (this network) and 100.64.0.0/10 (shared address space)
+            return bytes[0] == 0 || (bytes[0] == 100 && (bytes[1] & 0xc0) == 64);
+        }
+        // fc00::/7 (unique local addresses)
+        if ((bytes[0] & 0xfe) == 0xfc) {
+            return true;
+        }
+        InetAddress embeddedAddress = embeddedIpv4Address(bytes);
+        return embeddedAddress != null && isPrivate(embeddedAddress);
+    }
+
+    /** @return the IPv4 address an IPv6 address stands for, or null. Java itself only converts ::ffff:a.b.c.d. */
+    private static InetAddress embeddedIpv4Address(byte[] ipv6) throws UnknownHostException {
+        String prefix = HexFormat.of().formatHex(ipv6, 0, 12);
+        if (prefix.equals(NAT64_PREFIX) || prefix.equals(IPV4_COMPATIBLE_PREFIX)) {
+            return InetAddress.getByAddress(Arrays.copyOfRange(ipv6, 12, 16));
+        }
+        if (prefix.startsWith(IPV6_TO_IPV4_PREFIX)) {
+            return InetAddress.getByAddress(Arrays.copyOfRange(ipv6, 2, 6));
+        }
+        return null;
     }
 
     private static HttpClient buildHttpClient(ClientKey key) {
